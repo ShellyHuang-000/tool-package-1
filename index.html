@@ -6,7 +6,7 @@
     <meta http-equiv="Cache-Control" content="no-store, max-age=0">
     <meta http-equiv="Pragma" content="no-cache">
     <title>资产快照台账</title>
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=20260523-trend-labels">
   </head>
   <body>
     <header class="topbar">
@@ -67,16 +67,67 @@
         </aside>
 
         <section class="panel entry-panel">
-          <div class="panel-head">
-            <div>
-              <h2>录入快照</h2>
-              <p>日期默认今天；只填有金额的平台即可。</p>
+            <div class="panel-head">
+              <div>
+                <h2>录入快照</h2>
+              <p>日期默认今天；可<strong>手动</strong>填写，也可用<strong>金额识别助手</strong>减少输入。</p>
+              </div>
+              <label class="date-field">
+                日期
+                <input id="snapshotDate" type="date">
+              </label>
             </div>
-            <label class="date-field">
-              日期
-              <input id="snapshotDate" type="date">
-            </label>
-          </div>
+          <section class="ocr-card" aria-label="金额识别助手">
+            <div class="ocr-head">
+              <div>
+                <h3>金额识别助手</h3>
+                <p>上传截图后只提取金额和币种，平台请手动选择，确认后再填入本次录入。</p>
+              </div>
+              <span class="privacy-pill">本地处理</span>
+            </div>
+            <div class="ocr-controls">
+              <label class="secondary file-action">
+                选择截图
+                <input id="ocrImageInput" type="file" accept="image/*" multiple>
+              </label>
+              <button class="primary" id="runOcrBtn" type="button" disabled>开始识别</button>
+              <button class="secondary" id="clearOcrBtn" type="button">清空识别</button>
+            </div>
+            <div class="ocr-preview-row">
+              <div class="ocr-dropzone" id="ocrDropzone" tabindex="0">
+                <div class="ocr-preview" id="ocrPreview">
+                  <span>可多选、拖拽或粘贴截图</span>
+                </div>
+              </div>
+            </div>
+            <p class="ocr-status-line" id="ocrStatus">尚未选择截图。支持多张截图、拖拽或 Command+V 粘贴；平台和类别不会自动判断。</p>
+            <div class="ocr-results" id="ocrResults" hidden>
+              <div class="ocr-results-head">
+                <h3>识别到的金额</h3>
+                <button class="primary" id="applyOcrBtn" type="button">加入本次录入</button>
+              </div>
+              <div class="ocr-table-wrap">
+                <table class="ocr-table">
+                  <thead>
+                    <tr>
+                      <th>使用</th>
+                      <th>平台</th>
+                      <th>类别</th>
+                      <th>金额</th>
+                      <th>币种</th>
+                      <th>折合人民币</th>
+                      <th>说明</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ocrCandidateRows"></tbody>
+                </table>
+              </div>
+            </div>
+            <details class="ocr-raw">
+              <summary>查看识别文字</summary>
+              <pre id="ocrRawText">暂无识别文字</pre>
+            </details>
+          </section>
           <div class="entry-table-wrap">
             <table class="entry-table">
               <thead>
@@ -199,7 +250,8 @@
       </div>
     </template>
 
-    <script src="seed-data.js"></script>
-    <script src="app.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <script src="seed-data.js?v=20260524-ocr-local"></script>
+    <script src="app.js?v=20260524-ocr-local"></script>
   </body>
 </html>

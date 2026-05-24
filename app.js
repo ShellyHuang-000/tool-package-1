@@ -7,12 +7,18 @@ const PLATFORM_PRESET_VERSION = 4;
 const CATEGORIES = ["现金", "基金", "股票", "数字货币", "黄金", "保险", "债权", "负债"];
 const CURRENCIES = ["CNY", "HKD", "JPY", "USD"];
 const COLORS = ["#0072B2", "#E69F00", "#D55E00", "#CC79A7", "#F0C808", "#56B4E9", "#8B5CF6", "#6B7280"];
+const OCR_UNASSIGNED_PLATFORM = "__choose_platform__";
 const PLATFORM_ALIASES = {
   银行账户: "bank-account",
   基金账户: "fund-account",
   股票账户: "stock-account",
   黄金账户: "gold-account",
 };
+const OCR_AMOUNT_HINTS = ["总资产", "资产", "余额", "可用", "持仓", "市值", "净值", "金额", "估值", "权益", "本金"];
+const OCR_NEGATIVE_HINTS = ["负债", "欠款", "借款", "应还", "待还", "贷款"];
+const OCR_TOTAL_HINTS = ["总金额", "总资产", "总市值", "净资产", "账户资产", "资产总额"];
+const OCR_DETAIL_HINTS = ["余额", "金额", "可用", "持有", "本金", "市值"];
+const OCR_IGNORE_HINTS = ["收益", "涨跌", "涨幅", "跌幅", "回费", "手续费", "费率", "利率", "年化", "昨日", "累计", "近一年", "持有天"];
 
 const defaultState = {
   platformPresetVersion: PLATFORM_PRESET_VERSION,
@@ -27,6 +33,9 @@ const defaultState = {
 };
 
 let state = loadState();
+let ocrFiles = [];
+let ocrPreviewUrls = [];
+let ocrCandidates = [];
 
 const el = {
   grossAssets: document.querySelector("#grossAssets"),
@@ -49,6 +58,16 @@ const el = {
   exportExcelBtn: document.querySelector("#exportExcelBtn"),
   exportJsonBtn: document.querySelector("#exportJsonBtn"),
   importJsonInput: document.querySelector("#importJsonInput"),
+  ocrImageInput: document.querySelector("#ocrImageInput"),
+  runOcrBtn: document.querySelector("#runOcrBtn"),
+  clearOcrBtn: document.querySelector("#clearOcrBtn"),
+  ocrDropzone: document.querySelector("#ocrDropzone"),
+  ocrPreview: document.querySelector("#ocrPreview"),
+  ocrStatus: document.querySelector("#ocrStatus"),
+  ocrResults: document.querySelector("#ocrResults"),
+  ocrCandidateRows: document.querySelector("#ocrCandidateRows"),
+  applyOcrBtn: document.querySelector("#applyOcrBtn"),
+  ocrRawText: document.querySelector("#ocrRawText"),
   categoryPie: document.querySelector("#categoryPie"),
   trendBars: document.querySelector("#trendBars"),
   snapshotDialog: document.querySelector("#snapshotDialog"),
@@ -544,6 +563,351 @@ function updateCurrentEntryTotal() {
   el.currentEntryTotal.textContent = money(currentEntrySummary().net);
 }
 
+function setOcrStatus(message) {
+  el.ocrStatus.textContent = message;
+}
+
+function clearOcr() {
+  ocrFiles = [];
+  ocrCandidates = [];
+  ocrPreviewUrls.forEach((url) => URL.revokeObjectURL(url));
+  ocrPreviewUrls = [];
+  el.ocrImageInput.value = "";
+  el.runOcrBtn.disabled = true;
+  el.ocrPreview.innerHTML = "<span>可多选、拖拽或粘贴截图</span>";
+  el.ocrRawText.textContent = "暂无识别文字";
+  el.ocrResults.hidden = true;
+  el.ocrCandidateRows.innerHTML = "";
+  setOcrStatus("尚未选择截图");
+}
+
+function addOcrImages(files, source = "已选择") {
+  const images = [...files].filter((file) => file?.type?.startsWith("image/"));
+  if (!images.length) {
+    setOcrStatus("没有找到可识别的图片文件。");
+    return;
+  }
+  ocrFiles = [...ocrFiles, ...images];
+  ocrCandidates = [];
+  renderOcrPreviews();
+  el.ocrRawText.textContent = "暂无识别文字";
+  el.ocrResults.hidden = true;
+  el.ocrCandidateRows.innerHTML = "";
+  el.runOcrBtn.disabled = false;
+  setOcrStatus(`${source} ${images.length} 张截图，共 ${ocrFiles.length} 张待识别。`);
+}
+
+function renderOcrPreviews() {
+  ocrPreviewUrls.forEach((url) => URL.revokeObjectURL(url));
+  ocrPreviewUrls = ocrFiles.map((file) => URL.createObjectURL(file));
+  el.ocrPreview.innerHTML = ocrPreviewUrls
+    .map((url, index) => `<figure><img src="${url}" alt="待识别截图 ${index + 1}"><figcaption>${escapeHtml(ocrFiles[index].name || `截图 ${index + 1}`)}</figcaption></figure>`)
+    .join("");
+}
+
+async function runOcr() {
+  if (!ocrFiles.length) return;
+  if (!window.Tesseract?.recognize) {
+    alert("OCR 组件还没有加载成功。请确认当前网络可访问 cdn.jsdelivr.net，刷新页面后再试。");
+    return;
+  }
+  el.runOcrBtn.disabled = true;
+  setOcrStatus(`正在识别 1 / ${ocrFiles.length} 张截图...`);
+  try {
+    const texts = [];
+    for (const [index, file] of ocrFiles.entries()) {
+      const result = await window.Tesseract.recognize(file, "chi_sim+eng", {
+        logger: (message) => {
+          if (message.status === "recognizing text") {
+            setOcrStatus(`正在识别 ${index + 1} / ${ocrFiles.length}：${Math.round((message.progress || 0) * 100)}%`);
+          }
+        },
+      });
+      texts.push(`【截图 ${index + 1}：${file.name || "未命名"}】\n${result?.data?.text || ""}`);
+    }
+    const text = texts.join("\n\n");
+    el.ocrRawText.textContent = text.trim() || "未识别到文字";
+    ocrCandidates = parseOcrText(text);
+    renderOcrCandidates();
+    setOcrStatus(ocrCandidates.length ? `已生成 ${ocrCandidates.length} 条录入候选；每条默认选择最大金额，可在下拉框切换。` : "没有识别到可用金额，可查看识别文字后手动录入。");
+  } catch (error) {
+    console.error(error);
+    alert(`识别失败：${error.message || error}`);
+    setOcrStatus("识别失败，请换一张更清晰的截图再试。");
+  } finally {
+    el.runOcrBtn.disabled = false;
+  }
+}
+
+function parseOcrText(text) {
+  const lines = String(text || "")
+    .split(/\n+/)
+    .map((line) => cleanOcrLine(line))
+    .filter(Boolean);
+  const amounts = lines.flatMap((line) => extractOcrAmounts(line));
+  const options = dedupeOcrAmounts(amounts)
+    .sort((a, b) => b.amount - a.amount || b.score - a.score)
+    .slice(0, 12);
+  if (!options.length) return [];
+  const selected = options[0];
+  return [{
+      id: crypto.randomUUID(),
+      enabled: true,
+      platformId: OCR_UNASSIGNED_PLATFORM,
+      category: "现金",
+      amount: selected.amount,
+      currency: selected.currency || "CNY",
+      evidence: selected.line,
+      recommendation: selected.recommendation,
+      recommendationType: selected.recommendationType,
+      amountOptions: options,
+    }];
+}
+
+function cleanOcrLine(line) {
+  return String(line || "")
+    .replace(/[，]/g, ",")
+    .replace(/[。]/g, ".")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractOcrAmounts(line) {
+  const normalized = cleanOcrLine(line);
+  const currency = guessOcrCurrency(normalized);
+  const matches = normalized.matchAll(/(?:¥|￥|CNY|RMB|HKD|JPY|USD|\$)?\s*([+-]?\d[\d,]*(?:\.\d{1,2})?)\s*(万|w|k|千)?/gi);
+  const amounts = [];
+  for (const match of matches) {
+    const raw = match[1];
+    if (!raw || raw.replace(/\D/g, "").length < 2) continue;
+    let amount = parseAmount(raw);
+    const unit = String(match[2] || "").toLowerCase();
+    if (unit === "万" || unit === "w") amount *= 10000;
+    if (unit === "k" || unit === "千") amount *= 1000;
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+    const assessment = assessOcrAmount(normalized, amount, match.index || 0, match[0]);
+    amounts.push({
+      amount,
+      currency,
+      line: normalized,
+      score: scoreOcrAmount(normalized, amount, assessment),
+      recommended: assessment.recommended,
+      recommendation: assessment.reason,
+      recommendationType: assessment.type,
+    });
+  }
+  return amounts;
+}
+
+function guessOcrCurrency(text) {
+  const source = String(text || "").toUpperCase();
+  if (source.includes("HKD") || source.includes("港币") || source.includes("港元")) return "HKD";
+  if (source.includes("JPY") || source.includes("日元")) return "JPY";
+  if (source.includes("USD") || source.includes("US$") || source.includes("$") || source.includes("美元")) return "USD";
+  return "CNY";
+}
+
+function scoreOcrAmount(line, amount, assessment) {
+  let score = amount;
+  if (assessment?.type === "total") score += 30_000_000;
+  if (assessment?.type === "detail") score += 8_000_000;
+  if (assessment?.type === "ignore") score -= 30_000_000;
+  if (OCR_AMOUNT_HINTS.some((hint) => line.includes(hint))) score += 10_000_000;
+  if (OCR_NEGATIVE_HINTS.some((hint) => line.includes(hint))) score += 8_000_000;
+  if (/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(line)) score -= 10_000_000;
+  if (amount < 10) score -= 500_000;
+  return score;
+}
+
+function assessOcrAmount(line, amount, matchIndex, matchText) {
+  const context = line.slice(Math.max(0, matchIndex - 14), Math.min(line.length, matchIndex + matchText.length + 14));
+  const hasTotalHint = OCR_TOTAL_HINTS.some((hint) => line.includes(hint) || context.includes(hint));
+  const hasDetailHint = OCR_DETAIL_HINTS.some((hint) => context.includes(hint));
+  const hasIgnoreHint = OCR_IGNORE_HINTS.some((hint) => context.includes(hint));
+  const looksLikePercent = context.includes("%") || context.includes("％");
+  const looksLikeTime = /\d{1,2}:\d{2}/.test(context);
+  const looksLikeDate = /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/.test(context);
+
+  if (looksLikePercent) {
+    return { recommended: false, type: "ignore", reason: "可能是涨跌幅/比例，默认不录入" };
+  }
+  if (looksLikeTime || looksLikeDate) {
+    return { recommended: false, type: "ignore", reason: "可能是时间/日期，默认不录入" };
+  }
+  if (hasTotalHint) {
+    return { recommended: true, type: "total", reason: "推荐：总额/总资产，通常用于录入" };
+  }
+  if (hasIgnoreHint) {
+    return { recommended: false, type: "ignore", reason: "可能是收益/涨跌/费用，默认不录入" };
+  }
+  if (hasDetailHint) {
+    return { recommended: false, type: "detail", reason: "可能是子项金额，如已录总额则无需重复" };
+  }
+  if (amount < 10) {
+    return { recommended: false, type: "ignore", reason: "金额较小，可能不是资产余额" };
+  }
+  return { recommended: false, type: "detail", reason: "请确认是否为需要记录的资产金额" };
+}
+
+function dedupeOcrAmounts(amounts) {
+  const seen = new Set();
+  return amounts.filter((amount) => {
+    const key = `${amount.currency}:${Math.round(amount.amount * 100)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function renderOcrCandidates() {
+  el.ocrCandidateRows.innerHTML = "";
+  el.ocrResults.hidden = !ocrCandidates.length;
+  for (const candidate of ocrCandidates) {
+    const platform = state.platforms.find((item) => item.id === candidate.platformId);
+    const tr = document.createElement("tr");
+    tr.dataset.candidateId = candidate.id;
+    tr.innerHTML = `
+      <td><input class="ocr-use" type="checkbox" ${candidate.enabled ? "checked" : ""} aria-label="使用此条识别结果"></td>
+      <td>
+        <select class="ocr-platform">
+          <option value="${OCR_UNASSIGNED_PLATFORM}">请选择平台</option>
+          ${state.platforms.map((item) => `<option value="${item.id}" ${item.id === candidate.platformId ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}
+        </select>
+      </td>
+      <td>
+        <select class="ocr-category">
+          ${CATEGORIES.map((category) => `<option value="${category}" ${category === candidate.category ? "selected" : ""}>${category}</option>`).join("")}
+        </select>
+      </td>
+      <td>
+        <select class="ocr-amount-select">
+          ${candidate.amountOptions.map((option, index) => `<option value="${index}" ${option.amount === candidate.amount && option.currency === candidate.currency ? "selected" : ""}>${escapeHtml(ocrAmountOptionLabel(option))}</option>`).join("")}
+        </select>
+      </td>
+      <td>
+        <select class="ocr-currency">
+          ${CURRENCIES.map((currency) => `<option value="${currency}" ${currency === candidate.currency ? "selected" : ""}>${currency}</option>`).join("")}
+        </select>
+      </td>
+      <td class="money-cell ocr-converted">${money(candidate.amount * rateOf(candidate.currency))}</td>
+      <td class="ocr-evidence">
+        <span class="ocr-badge ${ocrBadgeClass(candidate.recommendationType)}">${escapeHtml(candidate.recommendation || "请确认")}</span>
+        <span class="ocr-evidence-line">${escapeHtml(candidate.evidence || "—")}</span>
+      </td>
+    `;
+    tr.querySelector(".ocr-use").addEventListener("change", () => syncOcrCandidate(tr));
+    tr.querySelector(".ocr-platform").addEventListener("change", () => {
+      syncOcrPlatformDefaults(tr);
+      syncOcrCandidate(tr);
+    });
+    tr.querySelector(".ocr-category").addEventListener("change", () => syncOcrCandidate(tr));
+    tr.querySelector(".ocr-amount-select").addEventListener("change", () => syncOcrSelectedAmount(tr));
+    tr.querySelector(".ocr-currency").addEventListener("change", () => syncOcrCandidate(tr));
+    if (platform && !platform.currencies.includes(candidate.currency)) {
+      candidate.currency = platform.currencies[0] || "CNY";
+      tr.querySelector(".ocr-currency").value = candidate.currency;
+    }
+    el.ocrCandidateRows.appendChild(tr);
+    syncOcrCandidate(tr);
+  }
+}
+
+function ocrAmountOptionLabel(option) {
+  return `${number(option.amount)} ${option.currency || "CNY"}`;
+}
+
+function syncOcrSelectedAmount(row) {
+  const candidate = ocrCandidateByRow(row);
+  const option = candidate.amountOptions[Number(row.querySelector(".ocr-amount-select").value)] || candidate.amountOptions[0];
+  candidate.amount = option.amount;
+  candidate.currency = option.currency || "CNY";
+  candidate.evidence = option.line;
+  candidate.recommendation = option.recommendation;
+  candidate.recommendationType = option.recommendationType;
+  row.querySelector(".ocr-currency").value = candidate.currency;
+  row.querySelector(".ocr-evidence").innerHTML = `
+    <span class="ocr-badge ${ocrBadgeClass(candidate.recommendationType)}">${escapeHtml(candidate.recommendation || "请确认")}</span>
+    <span class="ocr-evidence-line">${escapeHtml(candidate.evidence || "—")}</span>
+  `;
+  syncOcrCandidate(row);
+}
+
+function syncOcrPlatformDefaults(row) {
+  const candidate = ocrCandidateByRow(row);
+  const platform = state.platforms.find((item) => item.id === candidate.platformId);
+  if (!platform) return;
+  candidate.category = platform.category;
+  if (!platform.currencies.includes(candidate.currency)) candidate.currency = platform.currencies[0] || "CNY";
+  renderOcrCurrencyOptions(row, platform, candidate.currency);
+  row.querySelector(".ocr-category").value = candidate.category;
+}
+
+function syncOcrCandidate(row) {
+  const candidate = ocrCandidateByRow(row);
+  candidate.enabled = row.querySelector(".ocr-use").checked;
+  candidate.platformId = row.querySelector(".ocr-platform").value;
+  candidate.category = row.querySelector(".ocr-category").value;
+  candidate.currency = row.querySelector(".ocr-currency").value;
+  row.querySelector(".ocr-converted").textContent = money(candidate.amount * rateOf(candidate.currency));
+}
+
+function ocrBadgeClass(type) {
+  if (type === "total") return "is-recommended";
+  if (type === "ignore") return "is-muted";
+  return "is-detail";
+}
+
+function renderOcrCurrencyOptions(row, platform, selectedCurrency) {
+  const currencies = platform?.currencies?.length ? platform.currencies : CURRENCIES;
+  row.querySelector(".ocr-currency").innerHTML = currencies
+    .map((currency) => `<option value="${currency}" ${currency === selectedCurrency ? "selected" : ""}>${currency}</option>`)
+    .join("");
+}
+
+function ocrCandidateByRow(row) {
+  return ocrCandidates.find((candidate) => candidate.id === row.dataset.candidateId);
+}
+
+function applyOcrCandidates() {
+  const selected = [];
+  for (const row of el.ocrCandidateRows.querySelectorAll("tr")) {
+    syncOcrCandidate(row);
+  }
+  for (const candidate of ocrCandidates) {
+    if (!candidate.enabled || !candidate.amount) continue;
+    const platform = state.platforms.find((item) => item.id === candidate.platformId);
+    if (!platform) {
+      alert("请先为勾选的识别金额选择平台。");
+      return;
+    }
+    selected.push({ ...candidate, platform });
+  }
+  if (!selected.length) {
+    alert("请至少勾选一条有效识别结果。");
+    return;
+  }
+
+  for (const item of selected) {
+    const row = [...el.entryRows.querySelectorAll("tr")].find((entryRow) => entryRow.dataset.platformId === item.platform.id);
+    if (!row) continue;
+    const amountInput = row.querySelector(".amount-input");
+    const currencySelect = row.querySelector(".currency-select");
+    row.dataset.category = item.category;
+    row.children[1].textContent = item.category;
+    amountInput.value = number(item.amount);
+    if ([...currencySelect.options].some((option) => option.value === item.currency)) {
+      currencySelect.value = item.currency;
+    }
+    updateEntryRow(row);
+  }
+  const sourceNote = "金额识别助手录入";
+  if (!el.snapshotNote.value.includes(sourceNote)) {
+    el.snapshotNote.value = [el.snapshotNote.value.trim(), sourceNote].filter(Boolean).join("\n");
+  }
+  updateCurrentEntryTotal();
+  setOcrStatus(`已加入 ${selected.length} 条到本次录入，保存前请再核对金额和平台。`);
+}
+
 function collectEntries() {
   const entries = [];
   for (const row of el.entryRows.querySelectorAll("tr")) {
@@ -736,6 +1100,31 @@ el.importJsonInput.addEventListener("change", (event) => {
   const [file] = event.target.files;
   if (file) importJson(file);
   event.target.value = "";
+});
+el.ocrImageInput.addEventListener("change", (event) => {
+  addOcrImages(event.target.files, "已选择");
+  event.target.value = "";
+});
+el.runOcrBtn.addEventListener("click", runOcr);
+el.clearOcrBtn.addEventListener("click", clearOcr);
+el.applyOcrBtn.addEventListener("click", applyOcrCandidates);
+el.ocrDropzone.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  el.ocrDropzone.classList.add("is-dragover");
+});
+el.ocrDropzone.addEventListener("dragleave", () => {
+  el.ocrDropzone.classList.remove("is-dragover");
+});
+el.ocrDropzone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  el.ocrDropzone.classList.remove("is-dragover");
+  addOcrImages(event.dataTransfer.files, "已拖入");
+});
+document.addEventListener("paste", (event) => {
+  const files = [...event.clipboardData?.files || []].filter((file) => file.type.startsWith("image/"));
+  if (files.length) {
+    addOcrImages(files, "已粘贴");
+  }
 });
 
 el.snapshotDate.value = today();
