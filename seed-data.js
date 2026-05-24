@@ -1,0 +1,1 @@
+window.EXCEL_IMPORTED_SNAPSHOTS = [];
